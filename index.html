@@ -821,7 +821,15 @@ async function syncQueue() {
         // Không tự xóa yêu cầu khi máy chủ từ chối: giữ lại để người dùng xử lý.
         const q = getQ();
         if (q.length) {
-          q[0].status = err && err.message && /CONFLICT|version/i.test(err.message) ? 'conflict' : 'failed';
+          // Lỗi mạng/cấu hình tạm thời không phải lỗi nghiệp vụ:
+          // giữ item ở pending để nút Thử lại và sự kiện online có thể gửi tiếp.
+          if (err && err.net) {
+            q[0].status = 'pending';
+          } else {
+            q[0].status = err && err.message && /CONFLICT|version/i.test(err.message)
+              ? 'conflict'
+              : 'failed';
+          }
           q[0].lastError = String(err && err.message || err);
           setQ(q);
         }
