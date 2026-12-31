@@ -739,6 +739,7 @@ function exitEdit() {
 // Mở form để sửa một giao dịch có sẵn (item: id, date, type, source, menu, sub, note, person, money)
 function openEdit(it) {
   state.editId = it.id;
+  state.editVersion = Number.isInteger(Number(it.version)) && Number(it.version) > 0 ? Number(it.version) : null;
   state.type = /^thu$/i.test(String(it.type).trim()) ? 'Thu' : 'Chi';
   syncType();
   state.source = sources().find(v => same(v, it.source)) || it.source || '';
@@ -774,7 +775,8 @@ function prefillNew(p) {
 $('delBtn').addEventListener('click', () => { $('delConfirm').classList.remove('hide'); if ($('delConfirm').scrollIntoView) $('delConfirm').scrollIntoView({ block: 'center' }); });
 $('delNo').addEventListener('click', () => $('delConfirm').classList.add('hide'));
 $('delYes').addEventListener('click', () => {
-  const q = getQ(); q.push({ op: 'delete', id: state.editId }); setQ(q);
+  if (!Number.isInteger(state.editVersion) || state.editVersion < 1) { toast('Thiếu version giao dịch. Hãy tải lại dữ liệu trước khi xóa.'); return; }
+  const q = getQ(); q.push({ op: 'delete', id: state.editId, version: state.editVersion }); setQ(q);
   haptic('success');
   toast('Đang xóa giao dịch…');
   const back = returnTabAfterSave || 'lookup';
@@ -791,11 +793,13 @@ const newCid = () => Array.from(crypto.getRandomValues(new Uint8Array(4))).map(b
 let syncing = false;
 
 function renderPending() {
-  const n = getQ().length;
+  const queue = getQ();
+  const n = queue.length;
+  const blocked = queue[0] && ['conflict', 'failed'].includes(queue[0].status);
   const bar = $('pendingBar');
   bar.classList.toggle('hide', n === 0);
-  bar.innerHTML = n ? `<span>${syncing ? '⏳ Đang đồng bộ' : '⚠️ Chưa đồng bộ'} ${n} thay đổi</span>` +
-    (syncing ? '' : '<button type="button" data-pick="retry">Thử lại</button>') : '';
+  bar.innerHTML = n ? `<span>${blocked ? '⚠️ Cần xử lý' : (syncing ? '⏳ Đang đồng bộ' : '⚠️ Chưa đồng bộ')} ${n} thay đổi${blocked && queue[0].lastError ? ' · ' + esc(queue[0].lastError) : ''}</span>` +
+    (syncing || blocked ? '' : '<button type="button" data-pick="retry">Thử lại</button>') : '';
 }
 
 async function syncQueue() {
@@ -805,19 +809,25 @@ async function syncQueue() {
   try {
     while (getQ().length) {
       const item = getQ()[0];
+      if (item && ['conflict', 'failed'].includes(item.status)) break;
       try {
         if (item.op === 'update') await api('update', item);
-        else if (item.op === 'delete') await api('delete', { id: item.id });
+        else if (item.op === 'delete') await api('delete', { id: item.id, version: item.version });
         else await api('add', item);
         clearApiCache();
         savedAny = true;
         const q = getQ(); q.shift(); setQ(q);
       } catch (err) {
-        if (err.net) break;                       // mất mạng: giữ lại, thử lại sau
-        const q = getQ(); q.shift(); setQ(q);     // máy chủ từ chối: báo lý do rồi bỏ khỏi hàng chờ
+        // Không tự xóa yêu cầu khi máy chủ từ chối: giữ lại để người dùng xử lý.
+        const q = getQ();
+        if (q.length) {
+          q[0].status = err && err.message && /CONFLICT|version/i.test(err.message) ? 'conflict' : 'failed';
+          q[0].lastError = String(err && err.message || err);
+          setQ(q);
+        }
         haptic('error');
-        const what = item.op === 'delete' ? 'xóa giao dịch' : (item.op === 'update' ? 'sửa ' : 'lưu ') + fmt(item.money) + 'đ';
-        toast('Không ' + what + ': ' + err.message);
+        toast((err && err.net ? 'Mất kết nối, giữ yêu cầu để thử lại: ' : 'Yêu cầu cần xử lý: ') + String(err && err.message || err));
+        break;
       }
     }
   } finally {
@@ -834,9 +844,10 @@ $('saveBtn').addEventListener('click', () => {
   const back = returnTabAfterSave || 'lookup';
 
   if (state.editId) {                                // đang sửa giao dịch có sẵn
+    if (!Number.isInteger(state.editVersion) || state.editVersion < 1) { toast('Thiếu version giao dịch. Hãy tải lại dữ liệu trước khi sửa.'); return; }
     const date = $('date').value;
     const item = {
-      op: 'update', id: state.editId, type: state.type, date, source: state.source, menu: state.menu,
+      op: 'update', id: state.editId, version: state.editVersion, type: state.type, date, source: state.source, menu: state.menu,
       sub: state.sub, note: $('note').value, person: state.person, money: state.amount,
     };
     const q = getQ(); q.push(item); setQ(q);
@@ -875,7 +886,7 @@ async function loadDay() {
     $('sumChi').textContent = fmt(totalChi) + 'đ'; $('cntChi').textContent = d.countChi + ' giao dịch';
     $('sumThu').textContent = fmt(totalThu) + 'đ'; $('cntThu').textContent = d.countThu + ' giao dịch';
     dayItems = {};
-    d.items.forEach(it => { if (it.id) dayItems[it.id] = Object.assign({}, it, { date: d.date || state.date }); });
+    d.items.forEach(it => { if (it.id) dayItems[it.id] = Object.assign({}, it, { date: d.date || state.date, version: it.version }); });
     $('dayList').innerHTML = d.items.length ? d.items.map(it => {
       const amount = moneyNumber(it.money);
       const cc = catColor(it.menu), pr = cleanPerson(it.person);
